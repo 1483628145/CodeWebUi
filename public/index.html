@@ -190,7 +190,8 @@
       <div class="side-task-list" id="sideTaskList"><div class="side-task-empty">Side tasks started by this chat will appear here.</div></div>
     </section>
     <section class="side-panel-files" id="filesPanel" role="tabpanel" aria-label="Files" hidden>
-      <div class="files-panel-root" id="filesPanelRoot" hidden></div>
+      <div class="files-panel-toolbar"><div class="files-panel-root" id="filesPanelRoot" hidden></div><button class="files-upload-button" id="filesUploadButton" type="button" title="Upload files to this folder" disabled><span class="icon-slot" data-icon="upload"></span><span>Upload files</span></button><input id="filesUploadInput" type="file" multiple hidden></div>
+      <div class="files-upload-progress" id="filesUploadProgress" role="status" aria-live="polite" hidden><div><span id="filesUploadProgressLabel"></span><span id="filesUploadProgressPercent"></span></div><progress id="filesUploadProgressBar" max="100" value="0" aria-label="Upload progress"></progress></div>
       <div id="filesTree"></div>
     </section>
   </aside>
@@ -321,6 +322,12 @@
       <div><span class="icon-slot" data-icon="globe"></span><span><strong>Internet and connected apps</strong><small>Access websites, send data, and use enabled plugins</small></span></div>
     </div>
     <div class="permission-confirm-actions"><button value="cancel">Cancel</button><button type="button" class="danger" id="confirmFullAccess">Confirm</button></div>
+  </form>
+</dialog>
+<dialog class="permission-confirm-dialog" id="deleteProjectDialog" aria-labelledby="deleteProjectTitle">
+  <form method="dialog" class="permission-confirm-card">
+    <div class="permission-confirm-head"><span class="icon-slot" data-icon="triangleAlert"></span><div><strong id="deleteProjectTitle">Delete all chats in this project?</strong><p><span id="deleteProjectWarning">This permanently deletes every conversation in</span> <strong id="deleteProjectName"></strong>. Project files will not be affected.</p></div></div>
+    <div class="permission-confirm-actions"><button value="cancel">Cancel</button><button type="button" class="danger" id="confirmDeleteProject">Delete all chats</button></div>
   </form>
 </dialog>
 <dialog class="image-viewer" id="imageViewer" aria-labelledby="imageViewerTitle">

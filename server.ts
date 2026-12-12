@@ -1,5 +1,5 @@
 import { loadStoredPassword, passwordStorePath, replaceStoredPassword } from "./password-store.js";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, realpathSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve, extname, basename } from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -621,6 +621,17 @@ const server = createServer(async (req, res) => {
       return reply(415, { error: "Expected a binary file upload" });
     }
     const maxBytes = 25 * 1024 * 1024;
+    const requestedCwd = url.searchParams.get("cwd");
+    let uploadRoot: string | undefined;
+    if (requestedCwd) {
+      try {
+        uploadRoot = realpathSync(resolveBrowsePath(requestedCwd, [...browseRoots, defaultCwd], homeDir));
+        if (!isDirectory(uploadRoot)) throw new Error("Upload folder is unavailable");
+      } catch {
+        req.resume();
+        return reply(400, { error: "Upload folder is unavailable or outside allowed roots" });
+      }
+    }
     const name = basename((url.searchParams.get("name") || "").replaceAll("\\", "/"))
       .replace(/[\u0000-\u001f\u007f]/g, "_");
     if (!name || name === "." || name === ".." || Buffer.byteLength(name) > 255) {
@@ -642,6 +653,12 @@ const server = createServer(async (req, res) => {
         }
         chunks.push(chunk);
       }
+      if (uploadRoot) {
+        const path = join(uploadRoot, name);
+        await writeFile(path, Buffer.concat(chunks, size), { flag: "wx", mode: 0o600 });
+        reply(201, { path, cwd: requestedCwd });
+        return;
+      }
       const root = join(appRoot, "tmp");
       await mkdir(root, { recursive: true, mode: 0o700 });
       if (!(await lstat(root)).isDirectory()) throw new Error("Upload directory is unavailable");
@@ -649,9 +666,12 @@ const server = createServer(async (req, res) => {
       const path = join(directory, name);
       await writeFile(path, Buffer.concat(chunks, size), { flag: "wx", mode: 0o600 });
       reply(201, { path });
-    } catch {
+    } catch (error) {
       if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
-      reply(500, { error: "Could not save the attachment" });
+      if (uploadRoot && error && typeof error === "object" && "code" in error && error.code === "EEXIST") {
+        return reply(409, { error: "A file with that name already exists" });
+      }
+      reply(500, { error: uploadRoot ? "Could not save the file" : "Could not save the attachment" });
     }
     return;
   }

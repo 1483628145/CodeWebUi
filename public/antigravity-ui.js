@@ -9,7 +9,8 @@ async function api(path, options) {
   return data;
 }
 
-export function createAntigravityUI({ renderItem, removeItem, clearAttachments, takeAttachments, restoreAttachments, hasAttachments, getCwd, getHome, openSettings, onCodex, onNewProjectChat, newChatLabel }) {
+export function createAntigravityUI({ renderItem, removeItem, clearAttachments, takeAttachments, restoreAttachments, hasAttachments, getCwd, getHome, openSettings, onCodex, onNewProjectChat, onWorkspaceChange, onTerminalSync, newChatLabel, translate = message => message }) {
+  const t = message => translate(message);
   const state = { provider: 'codex', sessions: [], active: null, models: [], busy: false, queue: [], currentTurnId: null };
   const EXPANSION_KEY = 'codex-webui-antigravity-project-expansion';
   const projectExpansion = (() => {
@@ -28,6 +29,56 @@ export function createAntigravityUI({ renderItem, removeItem, clearAttachments, 
   conversation.className = 'conversation';
   conversation.hidden = true;
   $('#conversation').after(conversation);
+
+  const deleteProjectDialog = document.createElement('dialog');
+  deleteProjectDialog.id = 'antigravityDeleteProjectDialog';
+  deleteProjectDialog.className = 'permission-confirm-dialog';
+  deleteProjectDialog.setAttribute('aria-labelledby', 'antigravityDeleteProjectTitle');
+  deleteProjectDialog.innerHTML = '<form method="dialog" class="permission-confirm-card"><div class="permission-confirm-head"><span class="icon-slot">' + codexIcon('triangleAlert') + '</span><div><strong id="antigravityDeleteProjectTitle"></strong><p id="antigravityDeleteProjectDescription"></p><small id="antigravityDeleteProjectStatus" role="status"></small></div></div><div class="permission-confirm-actions"><button value="cancel"></button><button type="button" class="danger" id="confirmAntigravityDeleteProject"></button></div></form>';
+  document.body.append(deleteProjectDialog);
+  let pendingDeleteProjectKey = null;
+  const deleteProjectButton = deleteProjectDialog.querySelector('#confirmAntigravityDeleteProject');
+  function requestProjectDelete(key) {
+    if (key === '__tasks__') return;
+    pendingDeleteProjectKey = key;
+    const name = projectName(key);
+    const sessions = state.sessions.filter(session => projectKey(session) === key);
+    deleteProjectDialog.querySelector('#antigravityDeleteProjectTitle').textContent = t('Delete all chats in this project?');
+    deleteProjectDialog.querySelector('#antigravityDeleteProjectDescription').textContent = t('Project delete warning').replace('{project}', name);
+    const hasBusySessions = sessions.some(session => session.busy);
+    deleteProjectDialog.querySelector('#antigravityDeleteProjectStatus').textContent = hasBusySessions ? t('Stop active Antigravity chats before deleting project conversations.') : '';
+    deleteProjectButton.textContent = t('Delete all chats');
+    deleteProjectButton.disabled = hasBusySessions;
+    deleteProjectDialog.querySelector('[value="cancel"]').textContent = t('Cancel');
+    deleteProjectDialog.showModal();
+  }
+  deleteProjectButton.onclick = async () => {
+    const key = pendingDeleteProjectKey;
+    if (!key) return;
+    const sessions = state.sessions.filter(session => projectKey(session) === key);
+    if (sessions.some(session => session.busy)) {
+      deleteProjectDialog.querySelector('#antigravityDeleteProjectStatus').textContent = t('Stop active Antigravity chats before deleting project conversations.');
+      deleteProjectButton.disabled = true;
+      return;
+    }
+    deleteProjectButton.disabled = true;
+    deleteProjectButton.textContent = t('Deleting…');
+    deleteProjectDialog.querySelector('#antigravityDeleteProjectStatus').textContent = '';
+    const activeWillBeDeleted = sessions.some(session => session.id === state.active?.id);
+    try {
+      for (const session of sessions) await api(`sessions/${session.id}`, { method: 'DELETE' });
+      deleteProjectDialog.close();
+      pendingDeleteProjectKey = null;
+      await refreshSessions();
+      if (activeWillBeDeleted) startNew();
+    } catch (error) {
+      deleteProjectDialog.querySelector('#antigravityDeleteProjectStatus').textContent = `${t('Could not delete project chats')}: ${error.message}`;
+      deleteProjectButton.disabled = false;
+      deleteProjectButton.textContent = t('Delete all chats');
+      await refreshSessions();
+    }
+  };
+  deleteProjectDialog.addEventListener('close', () => { pendingDeleteProjectKey = null; });
 
   const modelPicker = document.createElement('div');
   modelPicker.id = 'antigravityModelPicker';
@@ -287,14 +338,15 @@ export function createAntigravityUI({ renderItem, removeItem, clearAttachments, 
     for (const session of state.sessions) {
       if (query && !`${session.title} ${session.cwd || ''}`.toLowerCase().includes(query)) continue;
       const key = projectKey(session);
-      const group = groups.get(key) || { key, sessions: [], recency: 0 };
+      const group = groups.get(key) || { key, sessions: [], createdAt: Infinity };
       group.sessions.push(session);
-      group.recency = Math.max(group.recency, Number(session.updatedAt || session.createdAt) || 0);
+      const created = Number(session.createdAt || session.updatedAt) || 0;
+      if (created > 0 && created < group.createdAt) group.createdAt = created;
       groups.set(key, group);
     }
     const currentKey = currentProjectKey();
     const ordered = [...groups.values()].sort((a, b) => (
-      a.key === currentKey ? -1 : b.key === currentKey ? 1 : b.recency - a.recency
+      (Number.isFinite(b.createdAt) ? b.createdAt : 0) - (Number.isFinite(a.createdAt) ? a.createdAt : 0)
     ));
     for (const group of ordered) {
       const containsActive = group.sessions.some(session => session.id === state.active?.id);
@@ -307,6 +359,8 @@ export function createAntigravityUI({ renderItem, removeItem, clearAttachments, 
       section.className = 'sidebar-project-group';
       section.dataset.project = group.key;
 
+      const headingWrap = document.createElement('div');
+      headingWrap.className = 'sidebar-project-heading';
       const heading = document.createElement('button');
       heading.type = 'button';
       heading.className = 'sidebar-project-row';
@@ -314,6 +368,18 @@ export function createAntigravityUI({ renderItem, removeItem, clearAttachments, 
       heading.title = group.key === '__tasks__' ? 'Tasks' : shortPath(group.key);
       heading.innerHTML = `${codexIcon(group.key === '__tasks__' ? 'messageSquare' : 'folderOpen')}<span class="sidebar-project-name"></span>${codexIcon('chevronRight', 'sidebar-project-chevron')}`;
       heading.querySelector('.sidebar-project-name').textContent = projectName(group.key);
+      headingWrap.append(heading);
+      if (group.key !== '__tasks__') {
+        const removeProject = document.createElement('button');
+        removeProject.type = 'button';
+        removeProject.className = 'project-delete';
+        removeProject.title = t('Delete all project chats');
+        removeProject.setAttribute('aria-label', t('Delete all chats in project “{project}”').replace('{project}', projectName(group.key)));
+        removeProject.innerHTML = codexIcon('trash');
+        removeProject.onclick = event => { event.stopPropagation(); requestProjectDelete(group.key); };
+        headingWrap.append(removeProject);
+      }
+      section.append(headingWrap);
 
       const threads = document.createElement('div');
       threads.className = `sidebar-project-threads${expanded ? ' expanded' : ''}`;
@@ -387,7 +453,7 @@ export function createAntigravityUI({ renderItem, removeItem, clearAttachments, 
         threads.append(row);
       }
 
-      section.append(heading, threads);
+      section.append(threads);
       list.append(section);
     }
     if (!list.children.length) list.innerHTML = '<div class="list-state">No Antigravity chats</div>';
@@ -473,6 +539,7 @@ export function createAntigravityUI({ renderItem, removeItem, clearAttachments, 
         syncModelButton();
       }
       renderConversation(); renderList(); updateHeader();
+      onWorkspaceChange?.(state.active?.cwd || null);
       document.body.classList.remove('mobile-sidebar-open');
     } catch (error) { showError(error.message); }
   }
@@ -575,6 +642,7 @@ export function createAntigravityUI({ renderItem, removeItem, clearAttachments, 
     localStorage.removeItem('codex-webui-antigravity-session');
     applyDefaultSelection();
     showEmpty(); renderList(); updateHeader();
+    onTerminalSync?.();
     clearAttachments?.();
     $('#prompt').value = '';
     $('#prompt').focus();
@@ -623,6 +691,7 @@ export function createAntigravityUI({ renderItem, removeItem, clearAttachments, 
           state.active = { ...data, messages: [] };
           localStorage.setItem('codex-webui-antigravity-session', data.id);
           updateHeader();
+          onWorkspaceChange?.(state.active?.cwd || null);
         } else if (type === 'delta') {
           clearThinking(turnId);
           text += data.text;
@@ -699,5 +768,6 @@ export function createAntigravityUI({ renderItem, removeItem, clearAttachments, 
     localStorage.setItem('codex-webui-default-effort-antigravity', effort);
     if (!state.active) applyDefaultSelection();
   }
-  return { isActive, setProvider, startNew, submit, renderList, syncButton, updateHeader, getModelOptions, setDefaultSelection, setFullAccessVisible };
+  const activeCwd = () => state.active?.cwd || '';
+  return { isActive, activeCwd, setProvider, startNew, submit, renderList, syncButton, updateHeader, getModelOptions, setDefaultSelection, setFullAccessVisible };
 }
